@@ -1,0 +1,11 @@
+{
+  "framework": "nextjs",
+  "functions": {
+    "src/app/api/translations/[id]/route.ts": {
+      "maxDuration": 300
+    },
+    "src/app/api/conversations/[id]/messages/route.ts": {
+      "maxDuration": 120
+    }
+  }
+}
