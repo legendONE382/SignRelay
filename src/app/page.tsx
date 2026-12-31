@@ -1,4 +1,5 @@
 import Link from "next/link";
+import Image from "next/image";
 import {
   ArrowRight,
   BadgeCheck,
@@ -77,9 +78,9 @@ export default function LandingPage() {
   return (
     <>
       <header className="sticky top-0 z-40 border-b border-line bg-paper">
-        <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-4 px-5 py-3.5 sm:px-8 lg:px-10">
-          <Link href="/" className="link-plain" aria-label="SignRelay home">
-            <Wordmark size={30} />
+        <div className="mx-auto flex max-w-[1200px] items-center justify-between gap-2 px-4 py-3.5 sm:gap-4 sm:px-8 lg:px-10">
+          <Link href="/" className="link-plain shrink-0" aria-label="SignRelay home">
+            <Wordmark size={28} />
           </Link>
           <nav aria-label="Primary" className="hidden items-center gap-7 md:flex">
             <a href="#how-it-works" className="link-plain text-sm font-medium hover:text-signal">
@@ -95,12 +96,13 @@ export default function LandingPage() {
               Accessibility
             </a>
           </nav>
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             <Link href="/login" className="btn btn-secondary btn-sm">
               Sign in
             </Link>
             <Link href="/customer/new" className="btn btn-primary btn-sm">
-              Start a request
+              <span className="sm:hidden">Start</span>
+              <span className="hidden sm:inline">Start a request</span>
             </Link>
           </div>
         </div>
@@ -150,26 +152,33 @@ export default function LandingPage() {
             </div>
 
             <div className="relative">
-              <div className="grain relative overflow-hidden rounded-card border border-navy bg-gradient-to-br from-navy via-[#1a2d4a] to-[#0a1628] p-8 sm:p-10">
+              <div className="grain relative overflow-hidden rounded-card border border-navy bg-gradient-to-br from-navy via-[#1a2d4a] to-[#0a1628] p-3 sm:p-5">
                 <div className="absolute inset-0 opacity-30" aria-hidden="true">
                   <div className="absolute -top-10 -right-10 h-40 w-40 rounded-full bg-signal/40 blur-3xl" />
                   <div className="absolute -bottom-10 -left-10 h-40 w-40 rounded-full bg-teal/30 blur-3xl" />
                 </div>
-                <div className="relative flex flex-col items-center justify-center py-6">
-                  <div className="grid h-24 w-24 place-items-center rounded-full border-2 border-white/20 bg-white/5 backdrop-blur-sm">
-                    <Camera size={40} className="text-white/90" aria-hidden="true" />
+                <figure className="relative">
+                  <div className="overflow-hidden rounded-[12px] border border-white/15 bg-white shadow-[0_18px_60px_-20px_rgba(0,0,0,0.7)]">
+                    <Image
+                      src="/signrelay-review.png"
+                      alt="The SignRelay review screen: a customer's ASL recording beside the English draft, with Approve and send, Re-record and Discard controls."
+                      width={992}
+                      height={477}
+                      priority
+                      sizes="(min-width: 1024px) 560px, (min-width: 640px) 88vw, 92vw"
+                      className="h-auto w-full"
+                    />
                   </div>
-                  <div className="mt-6 flex items-center gap-3 rounded-[10px] border border-white/15 bg-white/10 px-5 py-3 backdrop-blur-sm">
-                    <span className="eyebrow text-white/60">Signed video</span>
-                    <span className="mono text-[11px] text-white/60">00:14</span>
-                  </div>
-                  <div className="mt-3 w-full max-w-xs">
-                    <div className="relay-track relay-track-onstage" aria-hidden="true" />
-                  </div>
-                  <p className="mt-4 text-sm text-white/90">
-                    → English draft awaiting your approval
-                  </p>
-                </div>
+                  <figcaption className="mt-3 flex flex-wrap items-center justify-between gap-2 px-1">
+                    <span className="inline-flex items-center gap-2 rounded-[10px] border border-white/15 bg-white/10 px-3 py-1.5 backdrop-blur-sm">
+                      <span className="eyebrow text-white/60">Signed video</span>
+                      <span className="mono text-[11px] text-white/60">00:14</span>
+                    </span>
+                    <span className="text-[13px] text-white/85">
+                      → English draft awaiting your approval
+                    </span>
+                  </figcaption>
+                </figure>
               </div>
               <div className="mt-4 flex flex-wrap items-center gap-3">
                 <ModeFlag mode={mode.mode} label={mode.label} reason={mode.reason} />

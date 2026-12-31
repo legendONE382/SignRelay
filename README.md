@@ -14,6 +14,11 @@ the customer can answer with another signed video or with the text alternative.
 SignRelay supports **American Sign Language only**, through IRIS 5. It makes no claim of
 support for other sign languages and publishes no accuracy percentages.
 
+![SignRelay review screen: the ASL recording sits beside the English draft, with Approve and send, Re-record and Discard controls](public/signrelay-review.png)
+
+*The review step: the original ASL recording stays beside the English draft, and nothing is
+sent until the customer presses **Approve and send**.*
+
 ---
 
 ## What works today
@@ -92,6 +97,31 @@ the landing page and the review step.
 `/api/messages/[id]/{approve,discard}` · `/api/translations` · `/api/translations/[id]` ·
 `/api/videos/[id]` · `/api/agent/conversations/[id]/{reply,status}` ·
 `/api/notifications` · `/api/status` · `/api/health` · `/api/cron/cloudinary-cleanup`
+
+---
+
+## Install on your phone
+
+SignRelay is a **Progressive Web App**. The landing page, customer journey and support
+inbox adapt to phone screens, and the app can be installed to the home screen without an
+app store.
+
+| Platform | How to install |
+| --- | --- |
+| Android (Chrome, Edge) | Open the site → browser menu → **Install app** (or **Add to Home screen**) |
+| iPhone / iPad (Safari) | Open the site → **Share** → **Add to Home Screen** |
+| Desktop (Chrome, Edge) | Install icon in the address bar, or menu → **Install SignRelay** |
+
+Once installed it opens in standalone mode with the SignRelay icon and splash colours.
+An offline shell explains when a connection is needed; recording, uploading and translation
+always require a live connection. Installation requires HTTPS, which Vercel provides.
+
+The PWA assets are checked in:
+
+- `src/app/manifest.ts` — name, icons, shortcuts, screenshot, standalone display;
+- `public/icons/` — 192 px, 512 px and maskable 512 px icons;
+- `src/app/apple-icon.png` — iOS home-screen icon;
+- `public/sw.js` + `public/offline.html` — offline shell, registered in production only.
 
 ---
 
@@ -341,7 +371,7 @@ delivery job — it is deliberately not faked.
 ```bash
 npm run lint          # ESLint — 0 errors
 npm run typecheck     # tsc --noEmit
-npx vitest run        # 95 unit tests
+npx vitest run        # 99 unit tests
 node scripts/e2e.mjs  # end-to-end assertions (server must be running)
 npm run build         # production build
 ```
@@ -371,6 +401,10 @@ storage backend; run it against a development server without `CLOUDINARY_*` set.
 2. Reload mid-translation → the stage list resumes from persisted job state.
 3. Turn video sharing off while an agent is watching → their next request returns 403.
 4. Keyboard-only walkthrough; `prefers-reduced-motion` disables the relay animation.
+5. Install the PWA on Android and iOS, launch it from the home screen, then go offline and
+   confirm the offline shell appears.
+6. Resize to 320 px wide: the header actions, hero screenshot and step grid stay inside the
+   viewport without horizontal scrolling.
 
 ---
 
@@ -437,4 +471,4 @@ storage backend; run it against a development server without `CLOUDINARY_*` set.
 ## Stack
 
 Next.js (App Router) · TypeScript · Tailwind CSS v4 · Drizzle ORM · PostgreSQL/Neon ·
-Cloudinary · Sign-Speak IRIS 5 · bcrypt · Vitest · lucide-react
+Cloudinary · Sign-Speak IRIS 5 · bcrypt · Vitest · lucide-react · PWA (web manifest + service worker)
