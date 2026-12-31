@@ -1,49 +1,54 @@
 import { createHash, createHmac } from "crypto";
 import { mkdir, readFile, rm, writeFile } from "fs/promises";
 import path from "path";
+import {
+  CLOUDINARY_FOLDER,
+  cloudinaryConfig,
+  cloudinaryPrivateDownloadUrl,
+  deleteCloudinaryAsset,
+  uploadVideoBuffer,
+} from "@/lib/cloudinary";
+import {
+  ALLOWED_VIDEO_MIMES,
+  MAX_VIDEO_BYTES,
+  extensionForMime,
+} from "@/lib/video-limits";
 
 /**
  * Private video storage abstraction.
  *
  * Video bytes never go into Neon — only this reference string is stored in
- * `messages.original_video_reference`. Two backends:
+ * `messages.original_video_reference`. Three backends:
  *
- *   local  — `private/uploads/…` on the app server. Default for development
- *            and for this deployment. Served through /api/videos/[id], which
- *            re-checks identity and consent on every request.
+ *   cloudinary — direct browser-to-Cloudinary uploads of `type: authenticated`
+ *                assets. Playback and server-side processing use a short-lived
+ *                `private_download_url` (302), never a permanent public link.
+ *                Preferred whenever CLOUDINARY_* credentials are configured.
  *
- *   s3     — any S3-compatible endpoint (S3, R2, MinIO, Backblaze) configured
- *            with S3_* variables. Objects are private; playback issues a
- *            short-lived presigned GET URL (302), never a permanent public link.
+ *   local      — `private/uploads/…` on the app server. Default for development.
+ *                Served through /api/videos/[id], which re-checks identity and
+ *                consent on every request.
+ *
+ *   s3         — any S3-compatible endpoint (S3, R2, MinIO, Backblaze) configured
+ *                with S3_* variables. Objects are private; playback issues a
+ *                short-lived presigned GET URL (302), never a permanent public link.
  *
  * There is no public bucket path anywhere in this module.
  */
 
 const LOCAL_ROOT = path.join(process.cwd(), "private", "uploads");
 
-const EXT_BY_MIME: Record<string, string> = {
-  "video/mp4": "mp4",
-  "video/webm": "webm",
-  "video/quicktime": "mov",
-  "video/x-m4v": "m4v",
-};
+export { ALLOWED_VIDEO_MIMES, MAX_VIDEO_BYTES, extensionForMime };
 
-export const ALLOWED_VIDEO_MIMES = Object.keys(EXT_BY_MIME);
-/** 200 MB upload ceiling — Sign-Speak accepts far more, this is a product limit. */
-export const MAX_VIDEO_BYTES = 200 * 1024 * 1024;
-
-export type StorageBackend = "local" | "s3";
+export type StorageBackend = "cloudinary" | "s3" | "local";
 
 export function storageBackend(): StorageBackend {
+  if (cloudinaryConfig()) return "cloudinary";
   return process.env.S3_BUCKET && process.env.S3_ENDPOINT ? "s3" : "local";
 }
 
 export function isVercelWithoutStorage(): boolean {
-  return Boolean(process.env.VERCEL) && !(process.env.S3_BUCKET && process.env.S3_ENDPOINT);
-}
-
-export function extensionForMime(mime: string): string | null {
-  return EXT_BY_MIME[mime.split(";")[0].trim().toLowerCase()] ?? null;
+  return Boolean(process.env.VERCEL) && storageBackend() === "local";
 }
 
 export function videoReferenceFor(
@@ -54,7 +59,28 @@ export function videoReferenceFor(
   const ext = extensionForMime(mime);
   if (!ext) return null;
   const key = `${conversationId}/${messageId}.${ext}`;
-  return storageBackend() === "s3" ? `s3:${key}` : `local:${key}`;
+  switch (storageBackend()) {
+    case "cloudinary":
+      return `cloudinary:${CLOUDINARY_FOLDER}/${key}`;
+    case "s3":
+      return `s3:${key}`;
+    default:
+      return `local:${key}`;
+  }
+}
+
+/**
+ * Splits a Cloudinary reference (`cloudinary:signrelay/<conv>/<msg>.mp4`) into
+ * the asset's public id and delivery format.
+ */
+export function cloudinaryReferenceParts(
+  reference: string,
+): { publicId: string; format: string } | null {
+  if (!reference.startsWith("cloudinary:")) return null;
+  const key = referenceKey(reference);
+  const dot = key.lastIndexOf(".");
+  if (dot <= 0 || dot === key.length - 1) return null;
+  return { publicId: key.slice(0, dot), format: key.slice(dot + 1).toLowerCase() };
 }
 
 function localPath(reference: string): string {
@@ -70,11 +96,19 @@ export function referenceKey(reference: string): string {
   return reference.includes(":") ? reference.slice(reference.indexOf(":") + 1) : reference;
 }
 
+const STORAGE_SETUP_ERROR =
+  "Video storage is not configured for this deployment. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY and CLOUDINARY_API_SECRET, or S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY.";
+
 export async function saveVideo(reference: string, bytes: Buffer): Promise<void> {
   if (isVercelWithoutStorage()) {
-    throw new Error(
-      "Video storage is not configured for this deployment. Set S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY.",
-    );
+    throw new Error(STORAGE_SETUP_ERROR);
+  }
+  if (reference.startsWith("cloudinary:")) {
+    const parts = cloudinaryReferenceParts(reference);
+    const config = cloudinaryConfig();
+    if (!parts || !config) throw new Error(STORAGE_SETUP_ERROR);
+    await uploadVideoBuffer(config, parts.publicId, bytes);
+    return;
   }
   if (reference.startsWith("s3:")) {
     await s3Put(referenceKey(reference), bytes, contentTypeForReference(reference));
@@ -87,15 +121,27 @@ export async function saveVideo(reference: string, bytes: Buffer): Promise<void>
 
 export async function readVideo(reference: string): Promise<Buffer> {
   if (isVercelWithoutStorage()) {
-    throw new Error(
-      "Video storage is not configured for this deployment. Set S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY.",
-    );
+    throw new Error(STORAGE_SETUP_ERROR);
+  }
+  if (reference.startsWith("cloudinary:")) {
+    const url = signedPlaybackUrl(reference, 300);
+    if (!url) throw new Error(STORAGE_SETUP_ERROR);
+    const res = await fetch(url, { cache: "no-store" });
+    if (!res.ok) throw new Error(`Video read failed (${res.status}).`);
+    return Buffer.from(await res.arrayBuffer());
   }
   if (reference.startsWith("s3:")) return s3Get(referenceKey(reference));
   return readFile(localPath(reference));
 }
 
 export async function deleteVideo(reference: string): Promise<void> {
+  if (reference.startsWith("cloudinary:")) {
+    const parts = cloudinaryReferenceParts(reference);
+    const config = cloudinaryConfig();
+    if (!parts || !config) return;
+    await deleteCloudinaryAsset(config, parts.publicId);
+    return;
+  }
   if (reference.startsWith("s3:")) {
     await s3Delete(referenceKey(reference));
     return;
@@ -120,10 +166,19 @@ export function contentTypeForReference(reference: string): string {
 }
 
 /**
- * Short-lived signed URL for the S3 backend. Returns null for local storage,
- * where playback goes through the authorized route handler instead.
+ * Short-lived playback URL for the cloud/S3 backends. Returns null for local
+ * storage, where playback goes through the authorized route handler instead.
+ *
+ * Cloudinary returns a signed `private_download_url` for the authenticated
+ * asset — never a permanent public `secure_url`.
  */
 export function signedPlaybackUrl(reference: string, ttlSeconds = 300): string | null {
+  if (reference.startsWith("cloudinary:")) {
+    const parts = cloudinaryReferenceParts(reference);
+    const config = cloudinaryConfig();
+    if (!parts || !config) return null;
+    return cloudinaryPrivateDownloadUrl(config, parts.publicId, parts.format, ttlSeconds);
+  }
   if (!reference.startsWith("s3:")) return null;
   return s3PresignGet(referenceKey(reference), ttlSeconds);
 }

@@ -5,6 +5,7 @@ import { contentTypeForReference, readVideo, signedPlaybackUrl } from "@/lib/sto
 import { handleRouteError, HttpError, param } from "@/lib/http";
 import { getSession, isStaffFor } from "@/lib/auth";
 import { AUDIT_ACTIONS, recordAudit } from "@/lib/audit";
+import { decideVideoAccess } from "@/lib/video-access";
 
 export const dynamic = "force-dynamic";
 
@@ -38,19 +39,20 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
     const conversation = conversationRows[0];
     if (!conversation) throw new HttpError("Recording not found.", 404, "not_found");
 
-    if (!session) throw new HttpError("Recording not found.", 404, "not_found");
+    const isOwner = Boolean(session && conversation.customerId === session.user.id);
+    const staff = session ? await isStaffFor(session, conversation.organizationId) : false;
 
-    const isOwner = conversation.customerId === session.user.id;
-    const staff = await isStaffFor(session, conversation.organizationId);
+    const decision = decideVideoAccess(
+      session ? { userId: session.user.id, isOwner, isStaff: staff } : null,
+      {
+        videoSharingConsent: conversation.videoSharingConsent,
+        messageStatus: message.status,
+        messageSenderRole: message.senderRole,
+      },
+    );
 
-    if (isOwner) {
-      // owner — always allowed
-    } else if (staff) {
-      const allowed =
-        conversation.videoSharingConsent &&
-        message.status === "sent" &&
-        message.senderRole === "customer";
-      if (!allowed) {
+    if (!decision.allowed) {
+      if (decision.reason === "sharing_consent_off" && session) {
         await recordAudit({
           userId: session.user.id,
           organizationId: conversation.organizationId,
@@ -64,20 +66,19 @@ export async function GET(_req: Request, ctx: { params: Promise<{ id: string }> 
           { status: 403, headers: { "Content-Type": "text/plain; charset=utf-8" } },
         );
       }
-    } else {
       throw new HttpError("Recording not found.", 404, "not_found");
     }
 
     await recordAudit({
-      userId: session.user.id,
+      userId: session!.user.id,
       organizationId: conversation.organizationId,
       action: AUDIT_ACTIONS.VIDEO_ACCESSED,
       resourceType: "message",
       resourceId: id,
-      metadata: { viewer: isOwner ? "customer" : "staff" },
+      metadata: { viewer: decision.viewer },
     });
 
-    // S3 backend: hand out a short-lived signed URL instead of proxying bytes.
+    // Cloudinary/S3: hand out a short-lived signed URL instead of proxying bytes.
     const signed = signedPlaybackUrl(message.originalVideoReference, 300);
     if (signed) {
       return new Response(null, { status: 302, headers: { Location: signed, "Cache-Control": "private, no-store" } });

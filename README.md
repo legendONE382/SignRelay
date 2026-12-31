@@ -88,9 +88,10 @@ the landing page and the review step.
 ### API (server-side only)
 `/api/auth/{register,login,logout,me,profile,password,invite,invite/accept}` ·
 `/api/conversations` · `/api/conversations/[id]/{messages,video-consent}` ·
+`/api/conversations/[id]/video-upload` · `/api/conversations/[id]/video-upload/finalize` ·
 `/api/messages/[id]/{approve,discard}` · `/api/translations` · `/api/translations/[id]` ·
 `/api/videos/[id]` · `/api/agent/conversations/[id]/{reply,status}` ·
-`/api/notifications` · `/api/status` · `/api/health`
+`/api/notifications` · `/api/status` · `/api/health` · `/api/cron/cloudinary-cleanup`
 
 ---
 
@@ -129,7 +130,9 @@ Open `http://localhost:3000`.
 | `DEFAULT_ORG_SLUG` | no | Workspace used for new requests (default `signrelay-demo`) |
 | `SESSION_TTL_DAYS` | no | Session lifetime, default 7 |
 | `SEED_*` | no | Seeding credentials; unset values are generated and printed once |
-| `S3_*` | no | Optional private object storage (see below) |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | for production | Private video storage. Server-side only; the API secret never reaches the browser. |
+| `CRON_SECRET` | no | Enables the abandoned-upload cleanup endpoint |
+| `S3_*` | no | Legacy private object storage (see below) |
 
 No API key is referenced by any client bundle — every Sign-Speak call happens in a server
 route handler. `.env` is not committed; `.env.example` contains no real credentials.
@@ -199,10 +202,34 @@ The service is abstracted behind `src/lib/translate/` with two implementations,
 
 Neon stores references and metadata only — never video bytes.
 
-| Backend | When | Playback |
-| --- | --- | --- |
-| `local` (default) | No `S3_*` variables | Streamed by `GET /api/videos/[id]` after re-checking identity + consent |
-| `s3` | `S3_ENDPOINT` + `S3_BUCKET` set | `302` to a **presigned GET URL** (default 300 s), SigV4 signed in-process |
+| Backend | When | Upload | Playback |
+| --- | --- | --- | --- |
+| `cloudinary` (preferred) | `CLOUDINARY_CLOUD_NAME` + `CLOUDINARY_API_KEY` + `CLOUDINARY_API_SECRET` set | Browser uploads **directly** to Cloudinary with a server-signed request (`type: authenticated`, `overwrite: false`, ownership context) | `302` to a signed `private_download_url` (default 300 s) |
+| `s3` | No Cloudinary credentials, `S3_ENDPOINT` + `S3_BUCKET` set | Server-side PUT through the multipart route | `302` to a **presigned GET URL** (default 300 s), SigV4 signed in-process |
+| `local` (default in development) | Nothing configured | Server-side write to `private/uploads/` | Streamed by `GET /api/videos/[id]` after re-checking identity + consent |
+
+### Cloudinary direct upload
+
+1. `POST /api/conversations/[id]/video-upload` (authenticated, same-origin, rate
+   limited, processing consent required) generates the message id and public id,
+   then returns the cloud name, API key, timestamp, signature and only the
+   allow-listed upload parameters. The API secret never leaves the server.
+2. The browser uploads the recording straight to Cloudinary with `XMLHttpRequest`,
+   so progress is real and the file never passes through Vercel.
+3. `POST /api/conversations/[id]/video-upload/finalize` looks the asset up through
+   Cloudinary's authenticated Admin API and verifies the public id, `type:
+   authenticated`, `resource_type: video`, supported format, the 200 MB limit and
+   the ownership metadata (`user_id`, `conversation_id`, `message_id`,
+   `organization_id`) before writing the message to Neon. Nothing the browser
+   reports about the asset is trusted.
+4. Only `cloudinary:signrelay/<conversation>/<message>.<format>` is stored in
+   Neon. IRIS 5 reads the bytes through `readVideo()` and a fresh short-lived
+   `private_download_url`.
+
+Failed verification deletes the asset when its metadata proves it belongs to the
+request. Discarding a message deletes its Cloudinary asset. Uploads that never
+reach finalization are removed by `GET /api/cron/cloudinary-cleanup` (send
+`Authorization: Bearer $CRON_SECRET`; assets older than 24 h with no message row).
 
 Access rules enforced on **every** video request:
 
@@ -314,8 +341,8 @@ delivery job — it is deliberately not faked.
 ```bash
 npm run lint          # ESLint — 0 errors
 npm run typecheck     # tsc --noEmit
-npx vitest run        # 39 unit tests
-node scripts/e2e.mjs  # 50 end-to-end assertions (server must be running)
+npx vitest run        # 95 unit tests
+node scripts/e2e.mjs  # end-to-end assertions (server must be running)
 npm run build         # production build
 ```
 
@@ -323,14 +350,20 @@ npm run build         # production build
 validation, sliding-window rate limiting, CSRF origin rejection and error serialisation
 (no internal leakage, `Retry-After` preserved), the demo translation state machine
 (ordered transitions, dwell, terminal idempotence), mode resolution (demo / live /
-misconfigured), and storage (backend selection, mime allow-list, path keying, presigned
-URLs that are never public).
+misconfigured), storage backend selection and references (Cloudinary preferred, S3 and
+local retained), Cloudinary upload-signature generation (allow-listed parameters only,
+no secret leakage), Admin API verification (public id, authenticated type, video
+resource, format, 200 MB ceiling, ownership metadata, expiry, missing asset, outage),
+Cloudinary reads through a short-lived private download URL, asset deletion, and the
+complete video-authorization matrix.
 
 **End-to-end** (`scripts/e2e.mjs`) walks register → create → upload → job (including the
 duplicate-click check) → review → approve → agent inbox → reply → resolve/reopen →
 follow-up message, plus unauthorised access, cross-origin rejection, consent enforcement,
-unsupported media, double approval, and the full video-sharing matrix
-(owner 200 / anonymous 404 / agent 403 → 200 → 403).
+unsupported media, double approval, the direct-upload signature guardrails (anonymous,
+non-owner, missing consent, secret-free response) and the full video-sharing matrix
+(owner 200 / anonymous 404 / agent 403 → 200 → 403). The upload leg uses the local
+storage backend; run it against a development server without `CLOUDINARY_*` set.
 
 ### Manual checks worth doing
 
@@ -352,7 +385,8 @@ unsupported media, double approval, and the full video-sharing matrix
   Postgres before scaling horizontally.
 - No email delivery — in-app notifications only.
 - Webhooks from Sign-Speak are not yet wired (polling is used instead).
-- Original videos default to local disk; configure `S3_*` for production object storage.
+- Original videos default to local disk in development; production needs the
+  `CLOUDINARY_*` variables (or legacy `S3_*`).
 - Password reset is not implemented. An administrator can rotate a staff password by
   re-running the seed with `SEED_*_PASSWORD` set.
 - ASL only, by design.
@@ -365,9 +399,11 @@ unsupported media, double approval, and the full video-sharing matrix
 2. Import the project in Vercel. Framework preset: **Next.js** (auto-detected).
 3. Set the environment variables in the Vercel project settings (see table below).
    At minimum: `DATABASE_URL`, `NEXT_PUBLIC_APP_URL`, `SIGN_SPEAK_API_KEY`
-   (or `SIGNRELAY_DEMO_MODE=true`), and the `S3_*` variables — **Vercel's
+   (or `SIGNRELAY_DEMO_MODE=true`), and the `CLOUDINARY_*` variables — **Vercel's
    filesystem is read-only and ephemeral, so local video storage cannot be used
-   in production.** Configure an S3-compatible bucket (R2, B2, S3, MinIO).
+   in production.** Recordings are uploaded directly from the browser to
+   Cloudinary, so large files never hit Vercel's request-size limit. `S3_*`
+   remains supported for existing deployments.
 4. Run the database migration once: `npx drizzle-kit push` (or `migrate`) against
    the Neon database, then `node scripts/seed.mjs`.
 5. Deploy. The build command is `npm run build`.
@@ -380,8 +416,10 @@ unsupported media, double approval, and the full video-sharing matrix
 | `NEXT_PUBLIC_APP_URL` | yes (your `https://….vercel.app` URL) |
 | `SIGN_SPEAK_API_KEY` | for live mode |
 | `SIGNRELAY_DEMO_MODE` | `true` for demo, `false` for live |
-| `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | yes (Vercel has no writable disk) |
-| `S3_REGION`, `S3_FORCE_PATH_STYLE` | recommended |
+| `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET` | yes (Vercel has no writable disk) |
+| `CRON_SECRET` | optional (abandoned-upload cleanup) |
+| `S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | legacy alternative to Cloudinary |
+| `S3_REGION`, `S3_FORCE_PATH_STYLE` | legacy, recommended if S3 is used |
 | `DEFAULT_ORG_SLUG`, `SESSION_TTL_DAYS` | optional |
 
 ### Notes for Vercel
@@ -389,6 +427,9 @@ unsupported media, double approval, and the full video-sharing matrix
 - Serverless functions have a max duration (60 s on Hobby, 300 s on Pro). Long
   translations are polled by the client, so each request stays short, but the
   `/api/translations/[id]` route declares `maxDuration = 300`.
+- `vercel.json` schedules `/api/cron/cloudinary-cleanup` daily at 03:00. Vercel
+  sends `Authorization: Bearer $CRON_SECRET` automatically when that variable is
+  set; without it the endpoint returns 503 and does nothing.
 - The rate limiter is in-process and resets per instance. Move it behind Redis
   for multi-instance deployments.
 - `.env.local` is gitignored; never commit real credentials.
@@ -396,4 +437,4 @@ unsupported media, double approval, and the full video-sharing matrix
 ## Stack
 
 Next.js (App Router) · TypeScript · Tailwind CSS v4 · Drizzle ORM · PostgreSQL/Neon ·
-Sign-Speak IRIS 5 · bcrypt · Vitest · lucide-react
+Cloudinary · Sign-Speak IRIS 5 · bcrypt · Vitest · lucide-react

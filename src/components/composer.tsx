@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import { Notice } from "@/components/brand";
+import { MAX_VIDEO_BYTES } from "@/lib/video-limits";
 
 type InFlight = {
   id: string;
@@ -112,6 +113,78 @@ function uploadWithProgress(
     };
     xhr.onerror = () => reject(new Error("The upload could not reach SignRelay."));
     xhr.ontimeout = () => reject(new Error("The upload timed out. Try a shorter recording."));
+    xhr.send(form);
+  });
+}
+
+type UploadSignature = {
+  cloudName: string;
+  apiKey: string;
+  uploadUrl: string;
+  timestamp: number;
+  signature: string;
+  messageId: string;
+  publicId: string;
+  params: Record<string, string>;
+};
+
+type SignatureResponse = Partial<UploadSignature> & { error?: string; code?: string };
+
+type CloudinaryUpload = { publicId: string; format: string; bytes: number };
+
+/**
+ * Uploads the recording straight to Cloudinary with the server-issued
+ * signature. XMLHttpRequest is used because it reports real byte progress.
+ */
+function uploadDirectToCloudinary(
+  signature: UploadSignature,
+  file: File,
+  onProgress: (percent: number) => void,
+): Promise<CloudinaryUpload> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.set("file", file);
+    form.set("api_key", signature.apiKey);
+    form.set("signature", signature.signature);
+    for (const [key, value] of Object.entries(signature.params)) {
+      form.set(key, value);
+    }
+
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", signature.uploadUrl);
+    xhr.timeout = 10 * 60 * 1000;
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && event.total > 0) {
+        onProgress(Math.min(99, Math.round((event.loaded / event.total) * 100)));
+      }
+    };
+    xhr.onload = () => {
+      let body: {
+        public_id?: string;
+        format?: string;
+        bytes?: number;
+        error?: { message?: string };
+      } = {};
+      try {
+        body = JSON.parse(xhr.responseText);
+      } catch {
+        /* non-JSON response */
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        onProgress(100);
+        resolve({
+          publicId: body.public_id ?? signature.publicId,
+          format: body.format ?? "",
+          bytes: Number(body.bytes ?? 0),
+        });
+        return;
+      }
+      reject(new Error(body.error?.message ?? `Cloudinary rejected the upload (${xhr.status}).`));
+    };
+    xhr.onerror = () =>
+      reject(new Error("The video could not reach Cloudinary. Check your connection and retry."));
+    xhr.ontimeout = () =>
+      reject(new Error("The upload timed out. Try a shorter recording."));
     xhr.send(form);
   });
 }
@@ -370,42 +443,113 @@ export function Composer({
     setView("processing");
 
     try {
-      // 1. store the recording privately
       if (!videoUrl) throw new Error("The recording is no longer available. Please record again.");
-      setUploadPct(0);
-      const form = new FormData();
       const blob = await fetch(videoUrl).then((r) => r.blob());
-      const suffix = (blob.type || "").includes("mp4") ? "mp4" : "webm";
-      form.set("file", new File([blob], `signrelay-${Date.now()}.${suffix}`, {
-        type: blob.type || "video/webm",
-      }));
-      form.set("processingConsent", "true");
-      form.set("videoSharingConsent", consentSharing ? "true" : "false");
-      form.set("durationLabel", clock(elapsed));
-
-      const uploadData = await uploadWithProgress(
-        `/api/conversations/${conversationId}/messages`,
-        form,
-        setUploadPct,
-      );
-      if (!uploadData.messageId) {
-        throw new Error(uploadData.error ?? "The recording could not be uploaded.");
+      if (blob.size === 0) throw new Error("The recording is empty. Please record again.");
+      if (blob.size > MAX_VIDEO_BYTES) {
+        throw new Error("That recording is larger than 200 MB. Please record a shorter clip.");
       }
-      setMessageId(uploadData.messageId);
+      const suffix = (blob.type || "").includes("mp4") ? "mp4" : "webm";
+      const file = new File([blob], `signrelay-${Date.now()}.${suffix}`, {
+        type: blob.type || "video/webm",
+      });
+
+      // 1. ask the backend for a signed direct-upload permit
+      setStageIndex(1);
+      setNote("Requesting a secure upload…");
+      const signatureRes = await fetch(`/api/conversations/${conversationId}/video-upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ processingConsent: true }),
+      });
+      const signature = (await signatureRes.json().catch(() => ({}))) as SignatureResponse;
+
+      let storedMessageId: string;
+
+      if (
+        signatureRes.ok &&
+        signature.signature &&
+        signature.messageId &&
+        signature.uploadUrl &&
+        signature.params
+      ) {
+        // 2a. browser → Cloudinary, with real byte progress
+        setUploadPct(0);
+        setNote("Uploading directly to Cloudinary…");
+        const uploaded = await uploadDirectToCloudinary(
+          signature as UploadSignature,
+          file,
+          setUploadPct,
+        );
+        if (uploaded.publicId && uploaded.publicId !== signature.publicId) {
+          throw new Error("The uploaded recording did not match the upload request.");
+        }
+        setUploadPct(null);
+
+        // 2b. the backend verifies the asset through Cloudinary's Admin API
+        setStageIndex(2);
+        setNote("Verifying the uploaded recording…");
+        const finalizeRes = await fetch(
+          `/api/conversations/${conversationId}/video-upload/finalize`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              messageId: signature.messageId,
+              publicId: signature.publicId,
+              processingConsent: true,
+              videoSharingConsent: consentSharing,
+              durationLabel: clock(elapsed),
+            }),
+          },
+        );
+        const finalized = (await finalizeRes.json().catch(() => ({}))) as {
+          messageId?: string;
+          error?: string;
+        };
+        if (!finalizeRes.ok || !finalized.messageId) {
+          throw new Error(finalized.error ?? "The uploaded recording could not be verified.");
+        }
+        storedMessageId = finalized.messageId;
+      } else if (signatureRes.status === 503 && signature.code === "cloudinary_not_configured") {
+        // Local/S3 deployments keep the original multipart path.
+        setUploadPct(0);
+        setNote("Uploading securely…");
+        const form = new FormData();
+        form.set("file", file);
+        form.set("processingConsent", "true");
+        form.set("videoSharingConsent", consentSharing ? "true" : "false");
+        form.set("durationLabel", clock(elapsed));
+        const uploadData = await uploadWithProgress(
+          `/api/conversations/${conversationId}/messages`,
+          form,
+          setUploadPct,
+        );
+        if (!uploadData.messageId) {
+          throw new Error(uploadData.error ?? "The recording could not be uploaded.");
+        }
+        storedMessageId = uploadData.messageId;
+      } else {
+        throw new Error(signature.error ?? "A secure upload could not be prepared.");
+      }
+
+      setMessageId(storedMessageId);
       setUploadPct(null);
 
-      // 2. create (or resume) the IRIS 5 job — idempotent on the server
+      // 3. create (or resume) the IRIS 5 job — idempotent on the server
+      setStageIndex(3);
+      setNote("Starting the IRIS 5 job…");
       const jobRes = await fetch("/api/translations", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ messageId: uploadData.messageId }),
+        body: JSON.stringify({ messageId: storedMessageId }),
       });
       const jobData = (await jobRes.json()) as { error?: string; jobId?: string };
       if (!jobRes.ok || !jobData.jobId) {
         throw new Error(jobData.error ?? "The translation job could not be started.");
       }
       setJobId(jobData.jobId);
-      setStageIndex(1);
+      setStageIndex(3);
     } catch (error) {
       setUploadPct(null);
       setFailure(error instanceof Error ? error.message : "The recording could not be sent.");
@@ -533,7 +677,16 @@ export function Composer({
   }, [jobId, view]);
 
   async function retryTranslation() {
-    if (!messageId) return;
+    if (!messageId) {
+      // The failure happened before the message existed (signature or upload),
+      // so start the whole send again with the recording still in memory.
+      if (videoUrl) {
+        await sendForTranslation();
+        return;
+      }
+      setView("idle");
+      return;
+    }
     setBusy(true);
     setFailure(null);
     setWarning(null);
@@ -1084,7 +1237,7 @@ export function Composer({
                 />
               </div>
               <p className="mt-1.5 text-[13px] text-muted">
-                Sending your recording to SignRelay over an encrypted connection.
+                Uploading your recording over an encrypted connection. Nothing is sent to the business yet.
               </p>
             </div>
           ) : null}
