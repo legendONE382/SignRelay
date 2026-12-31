@@ -150,22 +150,23 @@ export default function LandingPage() {
             </div>
 
             <div className="relative">
-              <div className="grain relative overflow-hidden rounded-card border border-navy bg-stage">
-                <img
-                  src="/images/hero-signing.jpg"
-                  alt="A person seated at a desk, seen from behind, signing with both hands toward a laptop camera."
-                  className="aspect-[4/3] w-full object-cover object-center opacity-95"
-                  width={1536}
-                  height={1024}
-                />
-                <div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-stage via-stage/10 to-transparent" />
-                <div className="absolute inset-x-4 bottom-4 rounded-[10px] border border-white/15 bg-stage/92 px-4 py-3 backdrop-blur-sm">
-                  <div className="flex items-center justify-between gap-3">
+              <div className="grain relative overflow-hidden rounded-card border border-navy bg-gradient-to-br from-navy via-[#1a2d4a] to-[#0a1628] p-8 sm:p-10">
+                <div className="absolute inset-0 opacity-30" aria-hidden="true">
+                  <div className="absolute -top-10 -right-10 h-40 w-40 rounded-full bg-signal/40 blur-3xl" />
+                  <div className="absolute -bottom-10 -left-10 h-40 w-40 rounded-full bg-teal/30 blur-3xl" />
+                </div>
+                <div className="relative flex flex-col items-center justify-center py-6">
+                  <div className="grid h-24 w-24 place-items-center rounded-full border-2 border-white/20 bg-white/5 backdrop-blur-sm">
+                    <Camera size={40} className="text-white/90" aria-hidden="true" />
+                  </div>
+                  <div className="mt-6 flex items-center gap-3 rounded-[10px] border border-white/15 bg-white/10 px-5 py-3 backdrop-blur-sm">
                     <span className="eyebrow text-white/60">Signed video</span>
                     <span className="mono text-[11px] text-white/60">00:14</span>
                   </div>
-                  <div className="relay-track relay-track-onstage mt-2.5" aria-hidden="true" />
-                  <p className="mt-2.5 text-sm text-white">
+                  <div className="mt-3 w-full max-w-xs">
+                    <div className="relay-track relay-track-onstage" aria-hidden="true" />
+                  </div>
+                  <p className="mt-4 text-sm text-white/90">
                     → English draft awaiting your approval
                   </p>
                 </div>
@@ -248,14 +249,26 @@ export default function LandingPage() {
         <section id="control" className="scroll-mt-24 border-b border-line">
           <div className="mx-auto grid max-w-[1200px] items-center gap-10 px-5 py-14 sm:px-8 lg:grid-cols-2 lg:gap-16 lg:px-10 lg:py-20">
             <div className="order-2 lg:order-1">
-              <div className="grain overflow-hidden rounded-card border border-navy bg-stage">
-                <img
-                  src="/images/hands-control.jpg"
-                  alt="Two hands mid-sign, lit from the side against a dark navy background."
-                  className="aspect-[4/3] w-full object-cover"
-                  width={1536}
-                  height={1024}
-                />
+              <div className="grain relative overflow-hidden rounded-card border border-navy bg-gradient-to-br from-[#0a1628] via-[#132240] to-navy p-10 sm:p-12">
+                <div className="absolute inset-0 opacity-40" aria-hidden="true">
+                  <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 h-48 w-48 rounded-full bg-signal/30 blur-3xl" />
+                </div>
+                <div className="relative flex flex-col items-center justify-center py-8">
+                  <div className="flex items-center gap-4">
+                    <div className="grid h-16 w-16 place-items-center rounded-full border-2 border-signal/40 bg-signal/10">
+                      <ShieldCheck size={28} className="text-signal" aria-hidden="true" />
+                    </div>
+                    <div className="grid h-16 w-16 place-items-center rounded-full border-2 border-white/20 bg-white/5">
+                      <FileText size={28} className="text-white/80" aria-hidden="true" />
+                    </div>
+                    <div className="grid h-16 w-16 place-items-center rounded-full border-2 border-teal/40 bg-teal/10">
+                      <Send size={28} className="text-teal" aria-hidden="true" />
+                    </div>
+                  </div>
+                  <p className="mt-6 text-center text-[14px] leading-relaxed text-white/70">
+                    ASL → English draft → your approved message → sent by you
+                  </p>
+                </div>
               </div>
             </div>
             <div className="order-1 lg:order-2">

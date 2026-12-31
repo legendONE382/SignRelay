@@ -4,11 +4,11 @@ import "./globals.css";
 
 export const metadata: Metadata = {
   title: {
-    default: "SignRelay — Customer support that starts in ASL",
+    default: "SignRelay — Sign in your language. Send with confidence.",
     template: "%s · SignRelay",
   },
   description:
-    "SignRelay lets Deaf customers start support conversations in American Sign Language. Review the English translation, approve it, and send it to a business's support inbox.",
+    "SignRelay helps Deaf ASL users communicate with businesses through the channels they already use. Record an ASL message, review the English translation, approve it, and send it via your own Email or WhatsApp.",
   applicationName: "SignRelay",
 };
 
