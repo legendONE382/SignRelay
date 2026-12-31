@@ -1,5 +1,5 @@
 import { requireUser } from "@/lib/auth";
-import { and, eq } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { db } from "@/db";
 import { conversations, messages } from "@/db/schema";
 import {
@@ -12,15 +12,16 @@ import {
   readJson,
 } from "@/lib/http";
 import { newId } from "@/lib/ids";
-import { getConversationForUser, updateConversation } from "@/lib/data";
+import { getConversationForUser } from "@/lib/data";
 import {
   ALLOWED_VIDEO_MIMES,
   MAX_VIDEO_BYTES,
   saveVideo,
+  storageBackend,
   videoReferenceFor,
 } from "@/lib/storage";
-import { getModeInfo } from "@/lib/translate";
 import { AUDIT_ACTIONS, recordAudit } from "@/lib/audit";
+import { recordSignedVideoMessage } from "@/lib/video-message";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -109,8 +110,19 @@ async function notifyAgentsOfCustomerMessage(
 }
 
 /** Signed video — stored privately, then the customer starts a translation. */
-async function handleVideo(req: Request, conversationId: string, userId: string) {
+async function handleVideo(req: Request, conversationId: string) {
   const { session, conversation } = await requireOwnedConversation(conversationId);
+
+  if (storageBackend() === "cloudinary" && process.env.NODE_ENV === "production") {
+    // Serverless request bodies cannot carry a 200 MB recording; the browser
+    // uploads straight to Cloudinary with a signature instead. Development keeps
+    // the multipart route so the local journey test can exercise it.
+    throw new HttpError(
+      "Videos must be uploaded directly to Cloudinary. Request an upload signature first.",
+      409,
+      "direct_upload_required",
+    );
+  }
 
   let form: FormData;
   try {
@@ -152,60 +164,29 @@ async function handleVideo(req: Request, conversationId: string, userId: string)
   if (bytes.byteLength === 0) throw new HttpError("The uploaded file is empty.", 400, "empty_file");
   await saveVideo(reference, bytes);
 
-  const mode = getModeInfo();
   const durationLabel = clean(form.get("durationLabel")) || null;
 
   // Second, separate consent choice recorded at the moment of sending.
   const sharingChoice = form.get("videoSharingConsent");
-  const wantsSharing =
-    sharingChoice === null ? conversation.videoSharingConsent : sharingChoice === "true";
-  if (wantsSharing !== conversation.videoSharingConsent) {
-    await updateConversation(conversationId, { videoSharingConsent: wantsSharing });
-    await recordAudit({
-      userId: session.user.id,
-      organizationId: conversation.organizationId,
-      action: AUDIT_ACTIONS.VIDEO_CONSENT_CHANGED,
-      resourceType: "conversation",
-      resourceId: conversationId,
-      metadata: { consent: wantsSharing, source: "message_send" },
-    });
-  }
-
-  await db.insert(messages).values({
-    id,
-    conversationId,
-    senderId: userId,
-    senderRole: "customer",
-    messageType: "signed_video",
-    status: "processing",
-    originalVideoReference: reference,
-    originalVideoMime: mime,
-    originalVideoBytes: String(file.size),
-    videoDurationLabel: durationLabel,
-    processingConsent: true,
-    sharedVideo: wantsSharing,
-    translationStatus: "pending",
-    translationMode: mode.mode,
-    translationModel: mode.model,
-  });
-
-  await updateConversation(conversationId, {});
-  await recordAudit({
-    userId: session.user.id,
-    organizationId: conversation.organizationId,
-    action: AUDIT_ACTIONS.MESSAGE_SENT,
-    resourceType: "message",
-    resourceId: id,
-    metadata: { type: "signed_video", bytes: file.size, mime, videoShared: wantsSharing },
+  const result = await recordSignedVideoMessage({
+    session,
+    conversation,
+    messageId: id,
+    reference,
+    mime,
+    bytes: file.size,
+    durationLabel,
+    videoSharingConsent: sharingChoice === null ? null : sharingChoice === "true",
+    source: "multipart",
   });
 
   return ok({
     messageId: id,
     kind: "signed_video" as const,
     bytes: file.size,
-    mode: mode.mode,
-    modeLabel: mode.label,
-    modeReason: mode.reason,
+    mode: result.mode.mode,
+    modeLabel: result.mode.label,
+    modeReason: result.mode.reason,
   });
 }
 
@@ -218,7 +199,7 @@ export async function POST(req: Request, ctx: { params: Promise<{ id: string }> 
 
     const contentType = req.headers.get("content-type") ?? "";
     if (contentType.includes("multipart/form-data")) {
-      return await handleVideo(req, conversationId, session.user.id);
+      return await handleVideo(req, conversationId);
     }
     return await handleText(req, conversationId, session.user.id);
   } catch (error) {

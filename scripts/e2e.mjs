@@ -137,6 +137,55 @@ async function main() {
   });
   check("invalid request input is rejected", invalid.status === 400, `got ${invalid.status}`);
 
+  /* ------------------------------------- direct upload signature guardrails */
+  const sigAnon = await call(stranger, "POST", `/api/conversations/${conversationId}/video-upload`, {
+    processingConsent: true,
+  });
+  check(
+    "upload signature requires authentication",
+    sigAnon.status === 401,
+    `got ${sigAnon.status}`,
+  );
+
+  const sigNoConsent = await call(
+    customer,
+    "POST",
+    `/api/conversations/${conversationId}/video-upload`,
+    { processingConsent: false },
+  );
+  check(
+    "upload signature requires processing consent",
+    sigNoConsent.status === 403,
+    `got ${sigNoConsent.status}`,
+  );
+
+  const sig = await call(customer, "POST", `/api/conversations/${conversationId}/video-upload`, {
+    processingConsent: true,
+  });
+  if (sig.status === 200) {
+    const body = JSON.stringify(sig.data ?? {});
+    check("upload signature never exposes the API secret", !body.includes("api_secret"));
+    check("upload signature is a SHA-1 digest", /^[0-9a-f]{40}$/.test(sig.data?.signature ?? ""));
+    check(
+      "upload signature targets an authenticated, non-overwriting video",
+      sig.data?.params?.type === "authenticated" && sig.data?.params?.overwrite === "false",
+    );
+    check(
+      "upload signature carries ownership context",
+      String(sig.data?.params?.context ?? "").includes(`conversation_id=${conversationId}`),
+    );
+    check(
+      "upload signature returns a server-generated message id",
+      /^msg_/.test(sig.data?.messageId ?? ""),
+    );
+  } else {
+    check(
+      "missing Cloudinary configuration is reported, never faked",
+      sig.status === 503 && sig.data?.code === "cloudinary_not_configured",
+      `got ${sig.status}`,
+    );
+  }
+
   /* ------------------------------------------------ upload ASL video */
   const form = new FormData();
   form.set("file", new Blob([Buffer.alloc(4096, 7)], { type: "video/webm" }), "sign.webm");
@@ -216,6 +265,18 @@ async function main() {
     console.log("  ⚠ agent login failed — set SEED_AGENT_PASSWORD and re-seed to run this leg");
   } else {
     check("support agent signs in", agentLogin.data?.user?.role === "agent");
+
+    const sigAsAgent = await call(
+      agent,
+      "POST",
+      `/api/conversations/${conversationId}/video-upload`,
+      { processingConsent: true },
+    );
+    check(
+      "upload signature is limited to the conversation owner",
+      sigAsAgent.status === 404,
+      `got ${sigAsAgent.status}`,
+    );
 
     const inboxPage = await fetch(`${BASE}/inbox/${conversationId}`, {
       headers: { Cookie: agent.header },

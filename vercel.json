@@ -7,5 +7,11 @@
     "src/app/api/conversations/[id]/messages/route.ts": {
       "maxDuration": 120
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/cron/cloudinary-cleanup",
+      "schedule": "0 3 * * *"
+    }
+  ]
 }
